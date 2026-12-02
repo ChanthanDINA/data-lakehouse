@@ -1,0 +1,25 @@
+version: 2
+
+sources:
+  - name: bronze
+    database: lakehouse
+    schema: bronze
+    description: >
+      Raw data exactly as delivered by upstream systems, loaded by Spark
+      ingestion jobs (Airflow DAG `lakehouse_daily`). Append-only, with audit columns.
+    meta:
+      owner: data-platform-team
+      layer: bronze
+    tables:
+      - name: customers
+        description: Customer master snapshots from corebank.core.customers (one full snapshot per batch).
+        meta: { contains_pii: true }
+      - name: products
+        description: Product snapshots from corebank.core.products.
+      - name: transactions
+        description: Incremental transaction ledger from corebank.core.transactions.
+        loaded_at_field: _ingested_at
+        freshness:
+          warn_after: { count: 26, period: hour }
+      - name: fx_rates
+        description: Daily FX reference rates delivered as CSV files into s3://landing/fx_rates/.

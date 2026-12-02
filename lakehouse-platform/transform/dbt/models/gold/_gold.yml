@@ -1,0 +1,71 @@
+version: 2
+
+models:
+  - name: dim_customers
+    description: Customer dimension for reporting. Contact details and national id are intentionally excluded.
+    meta: { owner: analytics-team, layer: gold, tier: Tier1 }
+    columns:
+      - name: customer_id
+        description: Customer business key.
+        tests: [unique, not_null]
+      - name: full_name
+        description: Customer name (masked for analysts and BI tools).
+        tags: ["pii"]
+      - name: city
+        description: Home city (drives row-level security for branch managers).
+      - name: segment
+        description: Customer segment.
+      - name: age_band
+        description: Age bucket derived from date of birth.
+      - name: registration_date
+        description: Relationship start date.
+      - name: tenure_days
+        description: Days since registration.
+
+  - name: dim_products
+    description: Product dimension.
+    meta: { owner: analytics-team, layer: gold }
+    columns:
+      - name: product_id
+        description: Product business key.
+        tests: [unique, not_null]
+
+  - name: fct_transactions
+    description: One row per valid transaction, enriched with customer and product attributes and converted to USD.
+    meta: { owner: analytics-team, layer: gold, tier: Tier1 }
+    columns:
+      - name: transaction_id
+        description: Source surrogate key.
+        tests: [unique, not_null]
+      - name: transaction_date
+        description: Business date (Asia/Phnom_Penh).
+      - name: city
+        description: Customer home city.
+      - name: is_successful
+        description: True when status = SUCCESS.
+      - name: amount_usd
+        description: Amount converted with the FX rate valid on the business date.
+        tests: [not_null]
+      - name: fee_usd
+        description: Fee revenue in USD (amount_usd x product fee rate).
+
+  - name: agg_daily_kpis
+    description: Daily KPIs - volumes, success rate, successful USD value, fee revenue, active customers.
+    meta: { owner: analytics-team, layer: gold, tier: Tier1 }
+    columns:
+      - name: transaction_date
+        description: Business date.
+        tests: [unique, not_null]
+      - name: success_rate
+        description: Successful / total transactions.
+
+  - name: agg_city_channel_performance
+    description: Monthly performance by city and channel.
+    meta: { owner: analytics-team, layer: gold }
+    columns:
+      - name: transaction_month
+        description: First day of the month.
+      - name: city
+        description: Customer home city.
+      - name: channel
+        description: Transaction channel.

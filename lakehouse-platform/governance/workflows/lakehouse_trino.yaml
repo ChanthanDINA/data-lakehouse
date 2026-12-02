@@ -1,0 +1,24 @@
+# Iceberg tables (bronze / silver / gold / quarantine) through Trino.
+# Crawls as svc_openmetadata, whose Trino policy masks every PII column.
+source:
+  type: trino
+  serviceName: lakehouse_trino
+  serviceConnection:
+    config:
+      type: Trino
+      hostPort: trino:8443
+      username: svc_openmetadata
+      authType:
+        password: ${TRINO_OPENMETADATA_PASSWORD}
+      catalog: lakehouse
+      verify: /certs/ca.pem
+  sourceConfig:
+    config:
+      type: DatabaseMetadata
+      schemaFilterPattern:
+        includes: ["^bronze$", "^silver$", "^gold$", "^quarantine$"]
+      includeViews: true
+      markDeletedTables: true
+sink:
+  type: metadata-rest
+  config: {}

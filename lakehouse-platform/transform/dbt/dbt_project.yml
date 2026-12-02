@@ -1,0 +1,36 @@
+name: lakehouse
+version: "1.0.0"
+config-version: 2
+profile: lakehouse
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  lakehouse:
+    +on_table_exists: replace
+    +persist_docs:
+      relation: true
+      columns: true
+    +properties:
+      format: "'PARQUET'"
+    silver:
+      +schema: silver
+      +materialized: table
+      +tags: ["silver"]
+    quarantine:
+      +schema: quarantine
+      +materialized: table
+      +tags: ["quarantine"]
+    gold:
+      +schema: gold
+      +materialized: table
+      +tags: ["gold"]
+
+tests:
+  lakehouse:
+    +store_failures: false
+    +severity: error

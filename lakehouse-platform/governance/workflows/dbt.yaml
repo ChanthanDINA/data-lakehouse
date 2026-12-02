@@ -1,0 +1,19 @@
+# dbt artifacts -> model descriptions, column docs, tests/results and
+# table-level lineage bronze -> silver -> gold inside lakehouse_trino.
+source:
+  type: dbt
+  serviceName: lakehouse_trino
+  sourceConfig:
+    config:
+      type: DBT
+      dbtConfigSource:
+        dbtConfigType: local
+        dbtManifestFilePath: /opt/lakehouse/dbt-artifacts/docs/manifest.json
+        dbtCatalogFilePath: /opt/lakehouse/dbt-artifacts/docs/catalog.json
+        dbtRunResultsFilePath: /opt/lakehouse/dbt-artifacts/run_results.json
+      dbtUpdateDescriptions: true
+      includeTags: true
+      dbtClassificationName: dbtTags
+sink:
+  type: metadata-rest
+  config: {}

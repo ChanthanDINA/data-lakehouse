@@ -1,0 +1,21 @@
+# Dashboards + charts, with lineage from each chart to the Trino tables it reads
+source:
+  type: superset
+  serviceName: lakehouse_superset
+  serviceConnection:
+    config:
+      type: Superset
+      hostPort: http://superset:8088
+      connection:
+        provider: db
+        username: ${SUPERSET_ADMIN_USER}
+        password: ${SUPERSET_ADMIN_PASSWORD}
+  sourceConfig:
+    config:
+      type: DashboardMetadata
+      lineageInformation:
+        dbServicePrefixes: ["lakehouse_trino"]
+      includeOwners: false
+sink:
+  type: metadata-rest
+  config: {}

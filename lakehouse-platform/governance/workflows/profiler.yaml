@@ -1,0 +1,20 @@
+# Column statistics, null ratios, distinct counts, histograms for curated layers.
+# PII columns are read through Trino masks, so profiles never expose raw values.
+source:
+  type: trino
+  serviceName: lakehouse_trino
+  sourceConfig:
+    config:
+      type: Profiler
+      schemaFilterPattern:
+        includes: ["^silver$", "^gold$"]
+      computeTableMetrics: true
+      computeColumnMetrics: true
+      threadCount: 2
+      timeoutSeconds: 600
+processor:
+  type: orm-profiler
+  config: {}
+sink:
+  type: metadata-rest
+  config: {}

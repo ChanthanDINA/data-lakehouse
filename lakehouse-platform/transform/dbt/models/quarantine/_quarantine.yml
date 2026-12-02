@@ -1,0 +1,20 @@
+version: 2
+
+models:
+  - name: transactions_rejected
+    description: >
+      Data-quality quarantine. Every bronze transaction that failed a silver
+      validation rule, with the reason. Visible to data engineers only.
+    meta: { owner: data-platform-team, layer: quarantine }
+    columns:
+      - name: transaction_id
+        description: Source surrogate key.
+        tests: [unique, not_null]
+      - name: reject_reason
+        description: First validation rule the row failed.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['MISSING_AMOUNT', 'NON_POSITIVE_AMOUNT', 'UNSUPPORTED_CURRENCY',
+                         'INVALID_STATUS', 'UNKNOWN_CUSTOMER', 'UNKNOWN_PRODUCT', 'DUPLICATE_TXN_REF']

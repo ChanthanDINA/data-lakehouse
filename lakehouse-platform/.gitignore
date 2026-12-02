@@ -1,0 +1,9 @@
+# secrets
+.env
+# dbt local artefacts
+transform/dbt/target/
+transform/dbt/logs/
+transform/dbt/dbt_packages/
+__pycache__/
+*.pyc
+transform/dbt/.user.yml

@@ -1,0 +1,19 @@
+# Credentials come from the environment; dbt connects as the svc_dbt Trino user
+# (group data_engineers) over HTTPS, verifying Trino against the internal CA.
+lakehouse:
+  target: prod
+  outputs:
+    prod:
+      type: trino
+      method: ldap            # = username/password (Trino PASSWORD authenticator)
+      host: "{{ env_var('TRINO_HOST', 'trino') }}"
+      port: "{{ env_var('TRINO_PORT', '8443') | int }}"
+      http_scheme: https
+      cert: "{{ env_var('TRINO_CA_CERT', '/certs/ca.pem') }}"
+      user: "{{ env_var('TRINO_DBT_USER', 'svc_dbt') }}"
+      password: "{{ env_var('TRINO_DBT_PASSWORD') }}"
+      database: lakehouse      # Trino catalog
+      schema: silver
+      threads: 4
+      session_properties:
+        query_max_run_time: 30m

@@ -1,0 +1,411 @@
+# =============================================================================
+# Open-source Data Lakehouse Platform
+#   storage      : MinIO-compatible object storage ("silo" community build)
+#   table format : Apache Iceberg (Parquet files)
+#   catalog      : Project Nessie (Iceberg REST catalog, git-like commits)
+#   ingestion    : Apache Spark 4 (Spark Connect) orchestrated by Apache Airflow 3
+#   transform    : dbt on Trino (bronze -> silver -> gold, with tests)
+#   serving      : Trino (HTTPS, password auth, row filters & column masks)
+#   BI           : Apache Superset
+#   governance   : OpenMetadata (catalog, glossary, PII tags, lineage, quality)
+# =============================================================================
+name: ${COMPOSE_PROJECT_NAME:-lakehouse}
+
+x-restart: &restart
+  restart: unless-stopped
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  platform-db-data:
+  source-db-data:
+  minio-data:
+  certs:
+  trino-auth:
+  es-data:
+  airflow-logs:
+  superset-home:
+  dbt-artifacts:
+
+networks:
+  lakehouse:
+    name: lakehouse-net
+
+services:
+  # ---------------------------------------------------------------------------
+  # Security bootstrap (TLS certificates + Trino password file), runs once
+  # ---------------------------------------------------------------------------
+  platform-init:
+    build: ./infra/init
+    image: lakehouse/platform-init:1.0
+    env_file: .env
+    volumes:
+      - certs:/certs
+      - trino-auth:/trino-auth
+    networks: [lakehouse]
+    <<: *logging
+
+  # ---------------------------------------------------------------------------
+  # Databases
+  # ---------------------------------------------------------------------------
+  platform-db:
+    image: postgres:17.12
+    <<: [*restart, *logging]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PLATFORM_DB_PASSWORD}
+      PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD}
+    command: ["postgres", "-c", "max_connections=300", "-c", "work_mem=10MB"]
+    volumes:
+      - platform-db-data:/var/lib/postgresql/data
+      - ./infra/platform-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 30
+    networks: [lakehouse]
+
+  source-db:
+    image: postgres:17.12
+    <<: [*restart, *logging]
+    environment:
+      POSTGRES_DB: ${SOURCE_DB_NAME}
+      POSTGRES_USER: ${SOURCE_DB_USER}
+      POSTGRES_PASSWORD: ${SOURCE_DB_PASSWORD}
+      SOURCE_DB_READER_PASSWORD: ${SOURCE_DB_READER_PASSWORD}
+    ports:
+      - "127.0.0.1:${PORT_SOURCE_DB}:5432"
+    volumes:
+      - source-db-data:/var/lib/postgresql/data
+      - ./infra/source-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SOURCE_DB_USER} -d ${SOURCE_DB_NAME}"]
+      interval: 5s
+      retries: 30
+    networks: [lakehouse]
+
+  # ---------------------------------------------------------------------------
+  # Object storage
+  # ---------------------------------------------------------------------------
+  minio:
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    <<: [*restart, *logging]
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_REGION: ${S3_REGION}
+    ports:
+      - "127.0.0.1:${PORT_MINIO_API}:9000"
+      - "127.0.0.1:${PORT_MINIO_CONSOLE}:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      retries: 30
+    networks: [lakehouse]
+
+  minio-init:
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    entrypoint: ["/bin/sh", "/policies/init.sh"]
+    env_file: .env
+    environment:
+      MC_CONFIG_DIR: /tmp/.mc
+    volumes:
+      - ./infra/minio:/policies:ro
+      - ./infra/minio/seed:/seed:ro
+    depends_on:
+      minio: { condition: service_healthy }
+    networks: [lakehouse]
+    <<: *logging
+
+  # ---------------------------------------------------------------------------
+  # Catalog: Nessie serves the Iceberg REST API and versions every commit
+  # ---------------------------------------------------------------------------
+  nessie:
+    image: ghcr.io/projectnessie/nessie:0.110.1
+    <<: [*restart, *logging]
+    environment:
+      nessie.version.store.type: JDBC2
+      nessie.version.store.persist.jdbc.datasource: postgresql
+      quarkus.datasource.postgresql.jdbc.url: jdbc:postgresql://platform-db:5432/nessie
+      quarkus.datasource.postgresql.username: nessie
+      quarkus.datasource.postgresql.password: ${PLATFORM_DB_PASSWORD}
+      nessie.catalog.default-warehouse: warehouse
+      nessie.catalog.warehouses.warehouse.location: s3://lakehouse/warehouse
+      nessie.catalog.service.s3.default-options.endpoint: http://minio:9000/
+      nessie.catalog.service.s3.default-options.path-style-access: "true"
+      nessie.catalog.service.s3.default-options.region: ${S3_REGION}
+      nessie.catalog.service.s3.default-options.request-signing-enabled: "false"
+      nessie.catalog.service.s3.default-options.access-key: urn:nessie-secret:quarkus:nessie.catalog.secrets.access-key
+      nessie.catalog.secrets.access-key.name: ${S3_CATALOG_ACCESS_KEY}
+      nessie.catalog.secrets.access-key.secret: ${S3_CATALOG_SECRET_KEY}
+      nessie.server.authentication.enabled: "false"
+    ports:
+      - "127.0.0.1:${PORT_NESSIE}:19120"
+    depends_on:
+      platform-db: { condition: service_healthy }
+      minio-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9000/q/health/ready || exit 1"]
+      interval: 5s
+      retries: 40
+    networks: [lakehouse]
+
+  # ---------------------------------------------------------------------------
+  # Compute: Spark Connect (ingestion) and Trino (SQL serving / dbt)
+  # ---------------------------------------------------------------------------
+  spark:
+    build: ./infra/spark
+    image: lakehouse/spark:4.1.4
+    <<: [*restart, *logging]
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_INGEST_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_INGEST_SECRET_KEY}
+      AWS_REGION: ${S3_REGION}
+      SPARK_MASTER: local[4]
+    ports:
+      - "127.0.0.1:${PORT_SPARK_UI}:4040"
+    depends_on:
+      nessie: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/15002' || exit 1"]
+      interval: 10s
+      retries: 30
+    mem_limit: 4g
+    networks: [lakehouse]
+
+  trino:
+    image: trinodb/trino:484
+    <<: [*restart, *logging]
+    environment:
+      S3_ACCESS_KEY: ${S3_TRINO_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_TRINO_SECRET_KEY}
+      S3_REGION: ${S3_REGION}
+      SOURCE_DB_READER_PASSWORD: ${SOURCE_DB_READER_PASSWORD}
+      TRINO_SHARED_SECRET: ${TRINO_SHARED_SECRET}
+    ports:
+      - "127.0.0.1:${PORT_TRINO}:8443"
+    volumes:
+      - ./infra/trino/etc/config.properties:/etc/trino/config.properties:ro
+      - ./infra/trino/etc/password-authenticator.properties:/etc/trino/password-authenticator.properties:ro
+      - ./infra/trino/etc/group-provider.properties:/etc/trino/group-provider.properties:ro
+      - ./infra/trino/etc/group.txt:/etc/trino/group.txt:ro
+      - ./infra/trino/etc/access-control.properties:/etc/trino/access-control.properties:ro
+      - ./infra/trino/etc/rules.json:/etc/trino/rules.json:ro
+      - ./infra/trino/etc/catalog:/etc/trino/catalog:ro
+      - certs:/certs:ro
+      - trino-auth:/trino-auth:ro
+    depends_on:
+      platform-init: { condition: service_completed_successfully }
+      nessie: { condition: service_healthy }
+      source-db: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 10s
+      retries: 30
+    mem_limit: 4g
+    networks: [lakehouse]
+
+  # ---------------------------------------------------------------------------
+  # Orchestration: Airflow 3 (LocalExecutor)
+  # ---------------------------------------------------------------------------
+  airflow-init:
+    <<: &airflow-common
+      build: ./infra/airflow
+      image: lakehouse/airflow:3.4.0
+      networks: [lakehouse]
+      logging:
+        driver: json-file
+        options: { max-size: "10m", max-file: "3" }
+      environment: &airflow-env
+        AIRFLOW__CORE__EXECUTOR: LocalExecutor
+        AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+        AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${PLATFORM_DB_PASSWORD}@platform-db:5432/airflow
+        AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+        AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+        AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+        AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+        AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+        AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+        AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "30"
+        # --- pipeline configuration (read by DAGs and jobs) ------------------
+        SPARK_REMOTE: sc://spark:15002
+        SOURCE_DB_NAME: ${SOURCE_DB_NAME}
+        SOURCE_DB_USER: ${SOURCE_DB_USER}
+        SOURCE_DB_PASSWORD: ${SOURCE_DB_PASSWORD}
+        SOURCE_DB_READER_PASSWORD: ${SOURCE_DB_READER_PASSWORD}
+        S3_FILEDROP_ACCESS_KEY: ${S3_FILEDROP_ACCESS_KEY}
+        S3_FILEDROP_SECRET_KEY: ${S3_FILEDROP_SECRET_KEY}
+        S3_REGION: ${S3_REGION}
+        TRINO_DBT_PASSWORD: ${TRINO_DBT_PASSWORD}
+        TRINO_OPENMETADATA_PASSWORD: ${TRINO_OPENMETADATA_PASSWORD}
+        TRINO_CA_CERT: /certs/ca.pem
+        SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER}
+        SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
+        TRINO_SUPERSET_PASSWORD: ${TRINO_SUPERSET_PASSWORD}
+        OM_ADMIN_EMAIL: ${OM_ADMIN_EMAIL}
+        OM_ADMIN_PASSWORD: ${OM_ADMIN_PASSWORD}
+      volumes:
+        - ./pipelines/dags:/opt/airflow/dags
+        - ./pipelines/jobs:/opt/lakehouse/jobs:ro
+        - ./transform/dbt:/opt/lakehouse/dbt
+        - ./governance:/opt/lakehouse/governance:ro
+        - ./bi:/opt/lakehouse/bi:ro
+        - dbt-artifacts:/opt/lakehouse/dbt-artifacts
+        - airflow-logs:/opt/airflow/logs
+        - certs:/certs:ro
+      depends_on:
+        platform-db: { condition: service_healthy }
+    user: "0:0"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/logs /opt/lakehouse/dbt-artifacts
+        chown -R 50000:0 /opt/airflow/logs /opt/lakehouse/dbt-artifacts
+        exec /entrypoint airflow version
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+
+  airflow-apiserver:
+    <<: [*airflow-common, *restart]
+    command: api-server
+    ports:
+      - "127.0.0.1:${PORT_AIRFLOW}:8080"
+    depends_on:
+      airflow-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 15s
+      retries: 20
+      start_period: 30s
+
+  airflow-scheduler:
+    <<: [*airflow-common, *restart]
+    command: scheduler
+    depends_on:
+      airflow-init: { condition: service_completed_successfully }
+      spark: { condition: service_healthy }
+      trino: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 15s
+      retries: 20
+      start_period: 30s
+
+  airflow-dag-processor:
+    <<: [*airflow-common, *restart]
+    command: dag-processor
+    depends_on:
+      airflow-init: { condition: service_completed_successfully }
+
+  # ---------------------------------------------------------------------------
+  # Visualisation: Apache Superset
+  # ---------------------------------------------------------------------------
+  superset-init:
+    <<: &superset-common
+      build: ./infra/superset
+      image: lakehouse/superset:6.1.0
+      networks: [lakehouse]
+      logging:
+        driver: json-file
+        options: { max-size: "10m", max-file: "3" }
+      environment:
+        SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY}
+        PLATFORM_DB_PASSWORD: ${PLATFORM_DB_PASSWORD}
+        SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER}
+        SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
+        TRINO_SUPERSET_PASSWORD: ${TRINO_SUPERSET_PASSWORD}
+      volumes:
+        - superset-home:/app/superset_home
+        - certs:/certs:ro
+    command: ["/bin/bash", "/app/lakehouse/init.sh"]
+    depends_on:
+      platform-db: { condition: service_healthy }
+
+  superset:
+    <<: [*superset-common, *restart]
+    command: ["/usr/bin/run-server.sh"]
+    ports:
+      - "127.0.0.1:${PORT_SUPERSET}:8088"
+    depends_on:
+      superset-init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8088/health"]
+      interval: 15s
+      retries: 20
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # Governance: OpenMetadata (catalog, glossary, classification, lineage, DQ)
+  # ---------------------------------------------------------------------------
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:9.3.0
+    <<: [*restart, *logging]
+    environment:
+      discovery.type: single-node
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+      xpack.security.enabled: "false"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      retries: 30
+    networks: [lakehouse]
+
+  openmetadata-migrate:
+    <<: &om-common
+      image: docker.getcollate.io/openmetadata/server:2.1.1
+      networks: [lakehouse]
+      logging:
+        driver: json-file
+        options: { max-size: "10m", max-file: "3" }
+      environment:
+        OPENMETADATA_CLUSTER_NAME: lakehouse
+        SERVER_HOST_API_URL: http://openmetadata-server:8585/api
+        AUTHENTICATION_PROVIDER: basic
+        AUTHORIZER_ADMIN_PRINCIPALS: "[admin]"
+        AUTHORIZER_PRINCIPAL_DOMAIN: open-metadata.org
+        AUTHENTICATION_ENABLE_SELF_SIGNUP: "false"
+        DB_DRIVER_CLASS: org.postgresql.Driver
+        DB_SCHEME: postgresql
+        DB_PARAMS: "allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC"
+        DB_HOST: platform-db
+        DB_PORT: "5432"
+        DB_USER: openmetadata_user
+        DB_USER_PASSWORD: ${PLATFORM_DB_PASSWORD}
+        OM_DATABASE: openmetadata_db
+        SEARCH_TYPE: elasticsearch
+        ELASTICSEARCH_HOST: elasticsearch
+        ELASTICSEARCH_PORT: "9200"
+        ELASTICSEARCH_SCHEME: http
+        # Ingestion is orchestrated by our own Airflow (governance_metadata_sync DAG)
+        PIPELINE_SERVICE_CLIENT_ENABLED: "false"
+        FERNET_KEY: ${OM_FERNET_KEY}
+        OPENMETADATA_HEAP_OPTS: -Xmx1500m -Xms1500m
+      depends_on:
+        platform-db: { condition: service_healthy }
+        elasticsearch: { condition: service_healthy }
+    command: ["./bootstrap/openmetadata-ops.sh", "migrate"]
+
+  openmetadata-server:
+    <<: [*om-common, *restart]
+    ports:
+      - "127.0.0.1:${PORT_OPENMETADATA}:8585"
+    depends_on:
+      openmetadata-migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8586/healthcheck"]
+      interval: 15s
+      retries: 40
+      start_period: 60s

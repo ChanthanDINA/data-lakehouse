@@ -1,0 +1,22 @@
+# Operational source system (lineage starts here)
+source:
+  type: postgres
+  serviceName: corebank_source
+  serviceConnection:
+    config:
+      type: Postgres
+      hostPort: source-db:5432
+      database: corebank
+      username: lakehouse_reader
+      authType:
+        password: ${SOURCE_DB_READER_PASSWORD}
+  sourceConfig:
+    config:
+      type: DatabaseMetadata
+      schemaFilterPattern:
+        includes: ["^core$"]
+      includeViews: true
+      markDeletedTables: true
+sink:
+  type: metadata-rest
+  config: {}

@@ -1,0 +1,150 @@
+version: 2
+
+models:
+  - name: customers
+    description: >
+      Conformed customer master (latest version per customer). Contains PII;
+      Trino masks name, e-mail, phone, national id and date of birth for every
+      group except data engineers and platform admins.
+    meta: { owner: data-platform-team, layer: silver, contains_pii: true }
+    tags: ["pii"]
+    columns:
+      - name: customer_id
+        description: Customer business key.
+        tests: [unique, not_null]
+      - name: full_name
+        description: Customer full name.
+        tags: ["pii"]
+      - name: email
+        description: Lower-cased e-mail address.
+        tags: ["pii"]
+      - name: phone
+        description: Mobile phone number.
+        tags: ["pii"]
+      - name: national_id
+        description: National identity card number.
+        tags: ["pii"]
+      - name: date_of_birth
+        description: Date of birth.
+        tags: ["pii"]
+      - name: city
+        description: Home city.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Phnom Penh', 'Siem Reap', 'Battambang', 'Kampong Cham', 'Sihanoukville']
+      - name: segment
+        description: Customer segment.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['MASS', 'AFFLUENT', 'SME']
+      - name: registration_date
+        description: Relationship start date.
+        tests: [not_null]
+      - name: source_updated_at
+        description: Last update in the source system.
+      - name: last_batch_id
+        description: Ingestion batch that delivered this version.
+
+  - name: products
+    description: Conformed product catalogue (latest version per product).
+    meta: { owner: data-platform-team, layer: silver }
+    columns:
+      - name: product_id
+        description: Product business key.
+        tests: [unique, not_null]
+      - name: product_name
+        description: Product display name.
+      - name: product_category
+        description: Product family.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['TRANSFER', 'PAYMENT', 'CASH']
+      - name: fee_rate
+        description: Fee as a fraction of the transaction amount.
+      - name: source_updated_at
+        description: Last update in the source system.
+
+  - name: fx_rates
+    description: Daily FX reference rates with a validity window (valid_from inclusive, valid_to exclusive).
+    meta: { owner: data-platform-team, layer: silver }
+    columns:
+      - name: rate_date
+        description: Date the rate was published.
+        tests: [not_null]
+      - name: currency
+        description: ISO currency code.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['USD', 'KHR']
+      - name: usd_per_unit
+        description: USD value of one unit of the currency.
+        tests: [not_null, is_positive]
+      - name: rate_source
+        description: Feed identifier.
+      - name: source_file
+        description: Landing-zone file the rate came from.
+      - name: valid_from
+        description: First business date the rate applies to.
+      - name: valid_to
+        description: First business date the rate no longer applies to.
+
+  - name: transactions
+    description: >
+      Clean, standardised, de-duplicated transactions. Rows failing validation
+      are routed to quarantine.transactions_rejected instead.
+    meta: { owner: data-platform-team, layer: silver }
+    columns:
+      - name: transaction_id
+        description: Source surrogate key.
+        tests: [unique, not_null]
+      - name: txn_ref
+        description: Business reference of the transaction.
+        tests: [unique, not_null]
+      - name: customer_id
+        description: Customer business key.
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('customers')
+                field: customer_id
+      - name: product_id
+        description: Product business key.
+        tests:
+          - relationships:
+              arguments:
+                to: ref('products')
+                field: product_id
+      - name: amount
+        description: Amount in original currency.
+        tests: [not_null, is_positive]
+      - name: currency
+        description: ISO currency code (USD or KHR).
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['USD', 'KHR']
+      - name: channel
+        description: Channel the transaction was made through.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['MOBILE', 'WEB', 'ATM', 'BRANCH']
+      - name: status
+        description: Processing outcome.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['SUCCESS', 'FAILED', 'PENDING']
+      - name: transaction_ts
+        description: Event time (UTC).
+      - name: transaction_date
+        description: Business date in Asia/Phnom_Penh time.
+        tests: [not_null]
+      - name: batch_id
+        description: Ingestion batch that delivered the row.

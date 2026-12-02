@@ -1,0 +1,6 @@
+platform_admins:admin
+data_engineers:svc_dbt
+metadata_crawlers:svc_openmetadata
+bi_tools:svc_superset
+analysts:analyst
+branch_managers:pp_branch_manager

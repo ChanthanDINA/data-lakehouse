@@ -1,0 +1,14 @@
+services:
+  lakehouse-lab:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: week8-lakehouse-lab
+    command: ["bash", "-lc", "sleep infinity"]
+    working_dir: /workspace
+    volumes:
+      - ./:/workspace
+    mem_limit: 4g
+    cpus: 2.0
+    stdin_open: true
+    tty: true

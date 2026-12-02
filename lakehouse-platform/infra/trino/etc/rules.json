@@ -1,0 +1,72 @@
+{
+  "catalogs": [
+    { "group": "platform_admins", "catalog": ".*", "allow": "all" },
+    { "group": "data_engineers", "catalog": "lakehouse", "allow": "all" },
+    { "group": "data_engineers", "catalog": "corebank", "allow": "read-only" },
+    { "group": "metadata_crawlers|analysts|bi_tools|branch_managers", "catalog": "lakehouse", "allow": "read-only" },
+    { "catalog": "system", "allow": "read-only" },
+    { "allow": "none" }
+  ],
+
+  "schemas": [
+    { "group": "platform_admins", "owner": true },
+    { "group": "data_engineers", "catalog": "lakehouse", "schema": "bronze|silver|gold|quarantine", "owner": true },
+    { "owner": false }
+  ],
+
+  "tables": [
+    { "group": "platform_admins",
+      "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP", "GRANT_SELECT"] },
+
+    { "group": "data_engineers", "catalog": "lakehouse",
+      "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"] },
+    { "group": "data_engineers", "catalog": "corebank", "privileges": ["SELECT"] },
+
+    {
+      "group": "metadata_crawlers", "catalog": "lakehouse", "schema": "bronze|silver", "table": "customers.*",
+      "privileges": ["SELECT"],
+      "columns": [
+        { "name": "full_name",     "mask": "'*** masked ***'" },
+        { "name": "email",         "mask": "'*** masked ***'" },
+        { "name": "phone",         "mask": "'*** masked ***'" },
+        { "name": "national_id",   "mask": "'*** masked ***'" },
+        { "name": "date_of_birth", "mask": "CAST(NULL AS date)" }
+      ] },
+    { "group": "metadata_crawlers", "catalog": "lakehouse", "schema": "gold", "table": "dim_customers",
+      "privileges": ["SELECT"],
+      "columns": [ { "name": "full_name", "mask": "'*** masked ***'" } ] },
+    { "group": "metadata_crawlers", "catalog": "lakehouse", "privileges": ["SELECT"] },
+
+    {
+      "group": "analysts", "catalog": "lakehouse", "schema": "silver", "table": "customers",
+      "privileges": ["SELECT"],
+      "columns": [
+        { "name": "full_name",     "mask": "concat(substr(full_name, 1, 1), '****')" },
+        { "name": "email",         "mask": "concat('****@', split_part(email, '@', 2))" },
+        { "name": "phone",         "mask": "concat('+855 *** ', substr(phone, -3))" },
+        { "name": "national_id",   "mask": "'*********'" },
+        { "name": "date_of_birth", "mask": "date_trunc('year', date_of_birth)" }
+      ] },
+    { "group": "analysts", "catalog": "lakehouse", "schema": "gold", "table": "dim_customers",
+      "privileges": ["SELECT"],
+      "columns": [ { "name": "full_name", "mask": "concat(substr(full_name, 1, 1), '****')" } ] },
+    { "group": "analysts", "catalog": "lakehouse", "schema": "silver",
+      "table": "customers|products|transactions|fx_rates", "privileges": ["SELECT"] },
+    { "group": "analysts", "catalog": "lakehouse", "schema": "gold", "privileges": ["SELECT"] },
+
+    {
+      "group": "bi_tools", "catalog": "lakehouse", "schema": "gold", "table": "dim_customers",
+      "privileges": ["SELECT"],
+      "columns": [ { "name": "full_name", "mask": "concat(substr(full_name, 1, 1), '****')" } ] },
+    { "group": "bi_tools", "catalog": "lakehouse", "schema": "gold", "privileges": ["SELECT"] },
+
+    {
+      "group": "branch_managers", "catalog": "lakehouse", "schema": "gold",
+      "table": "dim_customers|fct_transactions|agg_city_channel_performance",
+      "privileges": ["SELECT"], "filter": "city = 'Phnom Penh'" },
+
+    { "catalog": "system", "schema": "metadata|jdbc|information_schema", "privileges": ["SELECT"] },
+
+    { "privileges": [] }
+  ]
+}
