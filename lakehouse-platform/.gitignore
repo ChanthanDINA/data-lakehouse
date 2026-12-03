@@ -1,5 +1,6 @@
 # secrets
 .env
+*.local.md
 # dbt local artefacts
 transform/dbt/target/
 transform/dbt/logs/
